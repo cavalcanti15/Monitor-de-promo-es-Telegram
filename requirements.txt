@@ -1,4 +1,4 @@
-flet[all]==1.1.0
+flet==1.1.0
 flet-secure-storage==1.1.0
 flet-notifications==1.1.0
 telethon==1.45.0
