@@ -89,7 +89,15 @@ def load_config() -> tuple[dict[str, Any], dict[str, str]]:
         monitor_all = False
 
     old_notifications = raw.get("notifications", {})
+    if not isinstance(old_notifications, dict):
+        old_notifications = {}
     rules = raw.get("rules", raw.get("regras", []))
+    if not isinstance(rules, list):
+        rules = []
+    rules = [rule for rule in rules if isinstance(rule, dict)]
+    seen_keys = raw.get("seen_message_keys", [])
+    if not isinstance(seen_keys, list):
+        seen_keys = []
     cfg = {
         "api_id": int(raw.get("api_id") or 0),
         "phone": str(raw.get("phone") or raw.get("telefone") or "+55"),
@@ -101,7 +109,7 @@ def load_config() -> tuple[dict[str, Any], dict[str, str]]:
             "saved_messages": bool(old_notifications.get("saved_messages", True)),
         },
         "monitor_on_start": bool(raw.get("monitor_on_start", False)),
-        "seen_message_keys": list(raw.get("seen_message_keys", []))[-2000:],
+        "seen_message_keys": [str(value) for value in seen_keys][-2000:],
     }
     return cfg, legacy_secrets
 
@@ -448,9 +456,11 @@ async def main(page: ft.Page) -> None:
 
     async def _notify_match(event: Any, matched_rules: list[str], group_name: str, text: str) -> None:
         nonlocal alert_count
+        if not local_notifications_switch.value and not saved_messages_switch.value:
+            return
         key = _message_key(event)
-        seen = set(str(value) for value in cfg.get("seen_message_keys", []))
-        if key in seen:
+        seen_values = [str(value) for value in cfg.get("seen_message_keys", [])]
+        if key in set(seen_values):
             return
 
         link = ""
@@ -486,8 +496,8 @@ async def main(page: ft.Page) -> None:
                 lines.extend(["", link])
             await client.send_message("me", "\n".join(lines), parse_mode=None)
 
-        seen.add(key)
-        cfg["seen_message_keys"] = list(seen)[-2000:]
+        seen_values.append(key)
+        cfg["seen_message_keys"] = seen_values[-2000:]
         save_config(cfg)
         alert_count += 1
         alerts_text.value = f"Alertas nesta execução: {alert_count}"
@@ -568,8 +578,6 @@ async def main(page: ft.Page) -> None:
                 StringSession(session_string),
                 cfg["api_id"],
                 api_hash,
-                device_model="Monitor de Promoções",
-                system_version="Windows / Android",
             )
             await client.connect()
 
@@ -652,6 +660,9 @@ async def main(page: ft.Page) -> None:
         if not cfg["rules"]:
             update_status("Crie pelo menos um alerta antes de iniciar.")
             return
+        if not local_notifications_switch.value and not saved_messages_switch.value:
+            update_status("Ative pelo menos uma forma de receber os alertas.")
+            return
         if monitoring:
             return
 
@@ -706,10 +717,6 @@ async def main(page: ft.Page) -> None:
 
     stop_button.on_click = on_stop_monitor
     remove_session_button.on_click = lambda e: asyncio.create_task(on_stop_monitor(e, clear_session=True))
-
-    def on_group_change(e: ft.ControlEvent) -> None:
-        cfg["groups"] = sorted({_peer_id(value) for value in cfg["groups"] if _peer_id(value) is not None})
-        save_config(cfg)
 
     def create_section(title: str, subtitle: str, controls: list[ft.Control]) -> ft.Control:
         return ft.Card(
