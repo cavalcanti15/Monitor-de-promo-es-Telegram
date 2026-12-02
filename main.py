@@ -788,7 +788,7 @@ async def main(page: ft.Page) -> None:
                             expand=True,
                             spacing=4,
                         ),
-                        ft.Icon(name=ft.Icons.NOTIFICATIONS_ACTIVE, size=34, color=ft.Colors.INDIGO_600),
+                        ft.Icon(icon=ft.Icons.NOTIFICATIONS_ACTIVE, size=34, color=ft.Colors.INDIGO_600),
                     ],
                     alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
                 ),
