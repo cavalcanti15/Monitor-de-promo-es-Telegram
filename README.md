@@ -31,7 +31,7 @@ Requer Python 3.10 ou superior.
 ~~~powershell
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.txt "flet[all]==1.1.0"
 flet run main.py
 ~~~
 
@@ -42,7 +42,9 @@ flet build windows --project MonitorPromocoes --org br.com.cavalcanti15
 flet build apk --project MonitorPromocoes --org br.com.cavalcanti15
 ~~~
 
-Os workflows do GitHub Actions geram um artefato Windows e um APK Android em cada pull request e ao executar manualmente a ação correspondente. O Windows é distribuído como uma pasta compactada; extraia e abra o executável que está dentro dela.
+Os workflows do GitHub Actions geram artefatos de Windows e Android nos pull requests para validar o empacotamento. O Windows é distribuído como uma pasta compactada; extraia e abra o executável que está dentro dela.
+
+Depois que uma mudança do app é integrada à branch principal, o workflow de release publica os dois downloads na aba **Releases**: `MonitorPromocoes-Windows.zip` e `MonitorPromocoes-Android.apk`. Cada publicação recebe uma versão `v0.1.x`.
 
 ## Limitações conhecidas
 
