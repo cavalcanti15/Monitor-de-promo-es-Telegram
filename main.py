@@ -291,6 +291,7 @@ async def main(page: ft.Page) -> None:
     stop_button = ft.Button(content="Parar monitor", disabled=True)
     remove_session_button = ft.TextButton(content="Remover sessão guardada")
     phone_code_hash: str | None = None
+    awaiting_password = False
     client: TelegramClient | None = None
     monitor_task: asyncio.Task[Any] | None = None
     monitoring = False
@@ -543,7 +544,7 @@ async def main(page: ft.Page) -> None:
                 update_status("Monitor parado.", detail="A conexão com o Telegram foi encerrada.")
 
     async def on_connect(e: ft.ControlEvent | None = None) -> None:
-        nonlocal client, phone_code_hash, secret_api_hash, secret_session
+        nonlocal client, phone_code_hash, awaiting_password, secret_api_hash, secret_session
         if not secure_ready:
             update_status("Armazenamento protegido indisponível.", detail=migration_message)
             return
@@ -580,6 +581,7 @@ async def main(page: ft.Page) -> None:
             if await client.is_user_authorized():
                 secret_session = client.session.save()
                 await secure.set(SECRET_SESSION, secret_session)
+                awaiting_password = False
                 code_field.visible = False
                 confirm_button.visible = False
                 password_field.visible = False
@@ -591,6 +593,7 @@ async def main(page: ft.Page) -> None:
 
             sent = await client.send_code_request(phone)
             phone_code_hash = sent.phone_code_hash
+            awaiting_password = False
             code_field.visible = True
             confirm_button.visible = True
             password_field.visible = False
@@ -603,32 +606,39 @@ async def main(page: ft.Page) -> None:
     connect_button.on_click = on_connect
 
     async def on_confirm_code(e: ft.ControlEvent | None = None) -> None:
-        nonlocal secret_session
+        nonlocal secret_session, awaiting_password
         if not client or not phone_code_hash:
             update_status("Peça um novo código antes de confirmar.")
             return
-        code = (code_field.value or "").strip()
-        if not code:
-            update_status("Digite o código recebido no Telegram.")
-            return
+
         try:
-            try:
-                await client.sign_in(
-                    phone=phone_field.value.strip(),
-                    code=code,
-                    phone_code_hash=phone_code_hash,
-                )
-            except SessionPasswordNeededError:
+            if awaiting_password:
                 two_factor = (password_field.value or "").strip()
                 if not two_factor:
                     password_field.visible = True
                     update_status("Sua conta usa verificação em duas etapas; informe a senha somente neste app.")
-                    page.update()
                     return
                 await client.sign_in(password=two_factor)
+            else:
+                code = (code_field.value or "").strip()
+                if not code:
+                    update_status("Digite o código recebido no Telegram.")
+                    return
+                try:
+                    await client.sign_in(
+                        phone=phone_field.value.strip(),
+                        code=code,
+                        phone_code_hash=phone_code_hash,
+                    )
+                except SessionPasswordNeededError:
+                    awaiting_password = True
+                    password_field.visible = True
+                    update_status("Sua conta usa verificação em duas etapas; informe a senha somente neste app.")
+                    return
 
             secret_session = client.session.save()
             await secure.set(SECRET_SESSION, secret_session)
+            awaiting_password = False
             code_field.visible = False
             confirm_button.visible = False
             password_field.visible = False
@@ -679,7 +689,7 @@ async def main(page: ft.Page) -> None:
     start_button.on_click = on_start_monitor
 
     async def on_stop_monitor(e: ft.ControlEvent | None = None, clear_session: bool = False) -> None:
-        nonlocal monitoring, registered_handler, client, monitor_task, secret_session
+        nonlocal monitoring, registered_handler, client, monitor_task, secret_session, secret_api_hash, phone_code_hash, awaiting_password
         monitoring = False
         cfg["monitor_on_start"] = False
         save_config(cfg)
@@ -692,6 +702,8 @@ async def main(page: ft.Page) -> None:
             monitor_task.cancel()
         monitor_task = None
         if clear_session:
+            awaiting_password = False
+            phone_code_hash = None
             await secure.remove(SECRET_SESSION)
             await secure.remove(SECRET_API_HASH)
             secret_session = ""
