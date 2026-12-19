@@ -230,7 +230,6 @@ async def main(page: ft.Page) -> None:
         password=True,
         can_reveal_password=True,
         hint_text="Guardado no dispositivo após conectar",
-        expand=True,
     )
     phone_field = ft.TextField(
         label="Telefone com código do país",
@@ -263,21 +262,18 @@ async def main(page: ft.Page) -> None:
     group_list = ft.Column(controls=[], spacing=4)
     rule_list = ft.Column(controls=[], spacing=8)
 
-    rule_name_field = ft.TextField(label="Nome do alerta", hint_text="Ex.: SSD 2 TB", expand=True)
+    rule_name_field = ft.TextField(label="Nome do alerta", hint_text="Ex.: SSD 2 TB")
     required_field = ft.TextField(
         label="Todas estas palavras",
         hint_text="ssd, 2tb",
-        expand=True,
     )
     alternatives_field = ft.TextField(
         label="Qualquer uma destas opções (opcional)",
         hint_text="1tb, 2tb, 4tb",
-        expand=True,
     )
     exclude_field = ft.TextField(
         label="Ignorar se tiver alguma destas palavras (opcional)",
         hint_text="usado, recondicionado",
-        expand=True,
     )
     local_notifications_switch = ft.Switch(
         label="Notificação no Windows",
@@ -737,8 +733,12 @@ async def main(page: ft.Page) -> None:
         "1. Conectar sua conta",
         "A conexão usa sua própria sessão do Telegram. Digite as credenciais somente neste app.",
         [
-            ft.Row(controls=[api_id_field, api_hash_field, phone_field], wrap=True),
-            ft.Row(controls=[connect_button, code_field, password_field, confirm_button], wrap=True),
+            ft.Column(controls=[api_id_field, api_hash_field, phone_field], spacing=10),
+            ft.Column(
+                controls=[connect_button, code_field, password_field, confirm_button],
+                spacing=10,
+                horizontal_alignment=ft.CrossAxisAlignment.START,
+            ),
             ft.Text(
                 value="O API HASH e a sessão ficam no armazenamento seguro do Windows. O app não envia as mensagens a um servidor próprio.",
                 size=12,
@@ -759,8 +759,10 @@ async def main(page: ft.Page) -> None:
         "3. Criar alertas",
         "Use termos obrigatórios, alternativas e palavras para ignorar.",
         [
-            ft.Row(controls=[rule_name_field, required_field], wrap=True),
-            ft.Row(controls=[alternatives_field, exclude_field], wrap=True),
+            ft.Column(
+                controls=[rule_name_field, required_field, alternatives_field, exclude_field],
+                spacing=10,
+            ),
             rule_button,
             rule_list,
         ],
