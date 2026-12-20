@@ -195,26 +195,39 @@ def formatar_preco_brl(value: float) -> str:
     return "R$ " + formatted.replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def checar_regras(texto: str, rules: list[dict[str, Any]]) -> list[str]:
+def diagnosticar_regras(texto: str, rules: list[dict[str, Any]]) -> list[dict[str, Any]]:
     normalized_text = normalizar(texto)
-    matches: list[str] = []
+    results: list[dict[str, Any]] = []
     prices: list[float] | None = None
     for rule in rules:
-        required = [normalizar(str(term)) for term in rule.get("all", []) if str(term).strip()]
-        if not required or not all(term in normalized_text for term in required):
+        name = str(rule.get("name") or "Alerta").strip() or "Alerta"
+
+        required_terms = [str(term).strip() for term in rule.get("all", []) if str(term).strip()]
+        missing = next((term for term in required_terms if normalizar(term) not in normalized_text), None)
+        if missing is not None:
+            results.append({"name": name, "matched": False, "reason": f"faltou a palavra: {missing}"})
+            continue
+        if not required_terms:
+            results.append({"name": name, "matched": False, "reason": "a regra n?o tem palavras obrigat?rias"})
             continue
 
-        excluded = [normalizar(str(term)) for term in rule.get("exclude", []) if str(term).strip()]
-        if any(term in normalized_text for term in excluded):
+        excluded_terms = [str(term).strip() for term in rule.get("exclude", []) if str(term).strip()]
+        found_excluded = next((term for term in excluded_terms if normalizar(term) in normalized_text), None)
+        if found_excluded is not None:
+            results.append({"name": name, "matched": False, "reason": f"cont?m palavra ignorada: {found_excluded}"})
             continue
 
         alternative_groups = rule.get("any_groups", [])
         if not alternative_groups and rule.get("any"):
             alternative_groups = [rule.get("any", [])]
-        if any(
-            group and not any(normalizar(str(term)) in normalized_text for term in group)
-            for group in alternative_groups
-        ):
+        missing_group = False
+        for group in alternative_groups:
+            alternatives = [str(term).strip() for term in group if str(term).strip()]
+            if alternatives and not any(normalizar(term) in normalized_text for term in alternatives):
+                missing_group = True
+                break
+        if missing_group:
+            results.append({"name": name, "matched": False, "reason": "nenhuma das alternativas apareceu"})
             continue
 
         max_price = rule.get("max_price")
@@ -226,13 +239,29 @@ def checar_regras(texto: str, rules: list[dict[str, Any]]) -> list[str]:
             if ceiling is not None:
                 if prices is None:
                     prices = extrair_precos_brl(texto)
-                # S? combina se houver pre?o extra?do e algum estiver dentro do teto.
-                if not prices or not any(price <= ceiling for price in prices):
+                if not prices:
+                    results.append({
+                        "name": name,
+                        "matched": False,
+                        "reason": f"nenhum pre?o encontrado no texto (teto: {formatar_preco_brl(ceiling)})",
+                    })
+                    continue
+                within = [price for price in prices if price <= ceiling]
+                if not within:
+                    lowest = min(prices)
+                    results.append({
+                        "name": name,
+                        "matched": False,
+                        "reason": f"pre?o encontrado {formatar_preco_brl(lowest)} acima do teto de {formatar_preco_brl(ceiling)}",
+                    })
                     continue
 
-        name = str(rule.get("name") or "Alerta")
-        matches.append(name)
-    return matches
+        results.append({"name": name, "matched": True, "reason": "combinaria e geraria notifica??o"})
+    return results
+
+
+def checar_regras(texto: str, rules: list[dict[str, Any]]) -> list[str]:
+    return [item["name"] for item in diagnosticar_regras(texto, rules) if item["matched"]]
 
 
 def _peer_id(value: Any) -> int | None:
@@ -881,6 +910,58 @@ async def main(page: ft.Page) -> None:
         ],
     )
 
+    test_input_field = ft.TextField(
+        label="Cole aqui um exemplo de mensagem de promoção",
+        multiline=True,
+        min_lines=4,
+        max_lines=8,
+    )
+    test_results = ft.Column(controls=[], spacing=6)
+
+    def on_test_alert(e: ft.ControlEvent) -> None:
+        text = (test_input_field.value or "").strip()
+        test_results.controls.clear()
+        if not text:
+            test_results.controls.append(
+                ft.Text(value="Cole uma mensagem de exemplo para testar.", color=ft.Colors.GREY_700)
+            )
+            page.update()
+            return
+        if not cfg["rules"]:
+            test_results.controls.append(
+                ft.Text(value="Nenhum alerta criado para testar.", color=ft.Colors.GREY_700)
+            )
+            page.update()
+            return
+        for item in diagnosticar_regras(text, cfg["rules"]):
+            if item["matched"]:
+                test_results.controls.append(
+                    ft.Text(
+                        value=f"✅ {item['name']} — combinaria e geraria notificação",
+                        color=ft.Colors.GREEN_700,
+                    )
+                )
+            else:
+                test_results.controls.append(
+                    ft.Text(
+                        value=f"❌ {item['name']} — não combinaria: {item['reason']}.",
+                        color=ft.Colors.RED_700,
+                    )
+                )
+        page.update()
+
+    test_button = ft.Button(content="Testar", on_click=on_test_alert)
+
+    test_section = create_section(
+        "5. Testar alerta",
+        "Teste localmente suas regras com uma mensagem de exemplo. Nada é enviado ao Telegram e nenhuma notificação é gerada.",
+        [
+            test_input_field,
+            ft.Row(controls=[test_button], wrap=True),
+            test_results,
+        ],
+    )
+
     page.add(
         ft.Column(
             controls=[
@@ -908,6 +989,7 @@ async def main(page: ft.Page) -> None:
                 groups_section,
                 rules_section,
                 preferences_section,
+                test_section,
                 ft.Text(value=migration_message, size=12, color=ft.Colors.GREY_700),
             ],
             spacing=14,
