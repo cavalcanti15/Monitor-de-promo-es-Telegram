@@ -6,6 +6,7 @@ As mensagens são filtradas no dispositivo e não são enviadas a um servidor pr
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import re
@@ -146,9 +147,58 @@ def separar_termos(texto: str) -> list[str]:
     return found
 
 
+def parse_preco_brl(texto: str) -> float | None:
+    value = (texto or "").strip()
+    if not value:
+        return None
+    cleaned = re.sub(r"[^\d,\.]", "", value)
+    if not cleaned:
+        return None
+    if "," in cleaned and "." in cleaned:
+        # Formato pt-BR: 1.234,56
+        cleaned = cleaned.replace(".", "").replace(",", ".")
+    elif "," in cleaned:
+        cleaned = cleaned.replace(",", ".")
+    elif "." in cleaned:
+        # Apenas pontos: pode ser milhar (1.234.567) ou decimal
+        if re.fullmatch(r"\d{1,3}(?:\.\d{3})+", cleaned):
+            cleaned = cleaned.replace(".", "")
+    try:
+        number = float(cleaned)
+    except ValueError:
+        return None
+    return number if number >= 0 else None
+
+
+_RE_PRICE_BRL = re.compile(
+    r"R\$\s*([0-9]{1,3}(?:\.[0-9]{3})*(?:,[0-9]{2})?|[0-9]+(?:,[0-9]{2})?)",
+    re.IGNORECASE,
+)
+
+
+def extrair_precos_brl(texto: str) -> list[float]:
+    prices: list[float] = []
+    source = texto or ""
+    for match in _RE_PRICE_BRL.finditer(source):
+        prefix = source[max(0, match.start() - 24):match.start()]
+        # Ignora parcelas como "12x de R$ 50" / "10x R".
+        if re.search(r"\d+\s*x\s*(?:de\s*)?$", prefix, re.IGNORECASE):
+            continue
+        value = parse_preco_brl(match.group(1))
+        if value is not None:
+            prices.append(value)
+    return prices
+
+
+def formatar_preco_brl(value: float) -> str:
+    formatted = f"{value:,.2f}"
+    return "R$ " + formatted.replace(",", "X").replace(".", ",").replace("X", ".")
+
+
 def checar_regras(texto: str, rules: list[dict[str, Any]]) -> list[str]:
     normalized_text = normalizar(texto)
     matches: list[str] = []
+    prices: list[float] | None = None
     for rule in rules:
         required = [normalizar(str(term)) for term in rule.get("all", []) if str(term).strip()]
         if not required or not all(term in normalized_text for term in required):
@@ -166,6 +216,19 @@ def checar_regras(texto: str, rules: list[dict[str, Any]]) -> list[str]:
             for group in alternative_groups
         ):
             continue
+
+        max_price = rule.get("max_price")
+        if max_price is not None:
+            try:
+                ceiling = float(max_price)
+            except (TypeError, ValueError):
+                ceiling = None
+            if ceiling is not None:
+                if prices is None:
+                    prices = extrair_precos_brl(texto)
+                # S? combina se houver pre?o extra?do e algum estiver dentro do teto.
+                if not prices or not any(price <= ceiling for price in prices):
+                    continue
 
         name = str(rule.get("name") or "Alerta")
         matches.append(name)
@@ -275,6 +338,10 @@ async def main(page: ft.Page) -> None:
         label="Ignorar se tiver alguma destas palavras (opcional)",
         hint_text="usado, recondicionado",
     )
+    max_price_field = ft.TextField(
+        label="Preço máximo (opcional)",
+        hint_text="Ex.: 600, 600,00 ou 1.234,56",
+    )
     local_notifications_switch = ft.Switch(
         label="Notificação no Windows",
         value=cfg["notifications"]["local"],
@@ -295,7 +362,7 @@ async def main(page: ft.Page) -> None:
     client: TelegramClient | None = None
     monitor_task: asyncio.Task[Any] | None = None
     monitoring = False
-    registered_handler: Any = None
+    registered_handlers: list[tuple[Any, Any]] = []
     alert_count = 0
     group_entities: dict[int, Any] = {}
 
@@ -340,6 +407,9 @@ async def main(page: ft.Page) -> None:
                 detail += f" · Alternativas: {alternatives}"
             if excluded:
                 detail += f" · Ignorar: {excluded}"
+            max_price = rule.get("max_price")
+            if isinstance(max_price, (int, float)):
+                detail += f" · Até: {formatar_preco_brl(float(max_price))}"
 
             def remove_rule(e: ft.ControlEvent, position: int = index) -> None:
                 cfg["rules"].pop(position)
@@ -378,6 +448,11 @@ async def main(page: ft.Page) -> None:
         required = separar_termos(required_field.value or "")
         alternatives = separar_termos(alternatives_field.value or "")
         excluded = separar_termos(exclude_field.value or "")
+        max_price_text = (max_price_field.value or "").strip()
+        max_price = parse_preco_brl(max_price_text) if max_price_text else None
+        if max_price_text and max_price is None:
+            update_status("Preço máximo inválido.", detail="Use formatos como 600, 600,00 ou 1.234,56.")
+            return
         if not name or not required:
             update_status("Complete o nome e pelo menos uma palavra obrigatória.")
             return
@@ -387,6 +462,7 @@ async def main(page: ft.Page) -> None:
             "all": required,
             "any_groups": [alternatives] if alternatives else [],
             "exclude": excluded,
+            "max_price": max_price,
         }
         cfg["rules"] = [
             current for current in cfg["rules"]
@@ -398,6 +474,7 @@ async def main(page: ft.Page) -> None:
         required_field.value = ""
         alternatives_field.value = ""
         exclude_field.value = ""
+        max_price_field.value = ""
         render_rules()
         update_status(f'Alerta "{name}" salvo.')
 
@@ -449,7 +526,9 @@ async def main(page: ft.Page) -> None:
     load_groups_button.on_click = load_groups
 
     def _message_key(event: Any) -> str:
-        return f"{event.chat_id}:{event.id}"
+        text = (getattr(event, "raw_text", None) or "").strip()
+        text_hash = hashlib.sha1(normalizar(text).encode("utf-8")).hexdigest()[:12]
+        return f"{event.chat_id}:{event.id}:{text_hash}"
 
     async def _notify_match(event: Any, matched_rules: list[str], group_name: str, text: str) -> None:
         nonlocal alert_count
@@ -654,10 +733,17 @@ async def main(page: ft.Page) -> None:
     confirm_button.on_click = on_confirm_code
 
     async def on_start_monitor(e: ft.ControlEvent | None = None) -> None:
-        nonlocal monitoring, registered_handler, monitor_task
+        nonlocal monitoring, registered_handlers, monitor_task
         if not client or not client.is_connected() or not await client.is_user_authorized():
-            update_status("Conecte sua conta antes de iniciar.")
-            return
+            # Ao reiniciar após parar, reconecta automaticamente usando a sessão salva.
+            if secret_session or secret_api_hash:
+                await on_connect()
+            if not client or not client.is_connected() or not await client.is_user_authorized():
+                update_status(
+                    "Não foi possível iniciar o monitor.",
+                    detail="A reconexão automática falhou. Verifique a conexão e conecte sua conta novamente.",
+                )
+                return
         selected = {_peer_id(value) for value in cfg["groups"]}
         selected.discard(None)
         if not cfg["monitor_all_groups"] and not selected:
@@ -676,8 +762,10 @@ async def main(page: ft.Page) -> None:
             await notifications.request_permissions()
         except Exception:
             pass
-        registered_handler = handle_new_message
-        client.add_event_handler(registered_handler, events.NewMessage(incoming=True))
+        registered_handlers.clear()
+        for event_builder in (events.NewMessage(incoming=True), events.MessageEdited(incoming=True)):
+            client.add_event_handler(handle_new_message, event_builder)
+            registered_handlers.append((handle_new_message, event_builder))
         monitoring = True
         cfg["monitor_on_start"] = True
         save_config(cfg)
@@ -689,13 +777,17 @@ async def main(page: ft.Page) -> None:
     start_button.on_click = on_start_monitor
 
     async def on_stop_monitor(e: ft.ControlEvent | None = None, clear_session: bool = False) -> None:
-        nonlocal monitoring, registered_handler, client, monitor_task, secret_session, secret_api_hash, phone_code_hash, awaiting_password
+        nonlocal monitoring, registered_handlers, client, monitor_task, secret_session, secret_api_hash, phone_code_hash, awaiting_password
         monitoring = False
         cfg["monitor_on_start"] = False
         save_config(cfg)
-        if client and registered_handler:
-            client.remove_event_handler(registered_handler)
-            registered_handler = None
+        if client and registered_handlers:
+            for handler, event_builder in registered_handlers:
+                try:
+                    client.remove_event_handler(handler, event_builder)
+                except Exception:
+                    pass
+            registered_handlers.clear()
         if client and client.is_connected():
             await client.disconnect()
         if monitor_task and not monitor_task.done():
@@ -772,7 +864,7 @@ async def main(page: ft.Page) -> None:
         "Use termos obrigatórios, alternativas e palavras para ignorar.",
         [
             ft.Column(
-                controls=[rule_name_field, required_field, alternatives_field, exclude_field],
+                controls=[rule_name_field, required_field, alternatives_field, exclude_field, max_price_field],
                 spacing=10,
             ),
             rule_button,
